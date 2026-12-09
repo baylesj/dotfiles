@@ -1,28 +1,63 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-root=$(git rev-parse --show-toplevel)
+case "${1:-}" in
+-h | --help)
+	cat <<'EOF'
+Usage: ./configure.sh
+
+Symlink dotfiles and bin/ from this repository into $HOME, link ghostty/ to
+~/.config/ghostty, merge claude/settings.json into ~/.claude/settings.json,
+and install or update oh-my-zsh, Powerlevel10k, zsh plugins, CLI packages,
+and vim plugins.
+EOF
+	exit 0
+	;;
+"") ;;
+*)
+	echo "Usage: $0 [-h|--help]" >&2
+	exit 2
+	;;
+esac
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+root="$(git -C "$script_dir" rev-parse --show-toplevel)"
+home_real="$(cd -- "$HOME" && pwd -P)"
+if [ -z "$root" ] || [ "$root" = "$HOME" ] || [ "$root" = "$home_real" ] || [ "$root" = "/" ]; then
+	echo "Error: Refusing to run with invalid dotfiles root: '$root'" >&2
+	exit 1
+fi
 cd "$root"
 
-for f in .[a-z]* bin; do
-	echo "Linking $f..."
-	if [[ $f == ".git" ]]; then
+shopt -s nullglob
+for f in .[[:lower:]]* bin; do
+	case "$f" in
+	.git | .github)
 		continue
-	fi
+		;;
+	esac
 
 	rf="$root/$f"
 	hf="$HOME/$f"
 
-	if [ -L "$hf" ] && [ "$(readlink "$hf")" == "$rf" ]; then
+	if [ ! -e "$rf" ]; then
+		continue
+	fi
+
+	if [ -L "$hf" ] && [ "$(readlink "$hf")" = "$rf" ]; then
 		echo "$f already linked correctly"
 		continue
 	fi
 
-	# Backup existing file/directory
-	if [ -e "$hf" ] || [ -L "$hf" ]; then
+	# Remove broken symlinks directly instead of overwriting a real backup.
+	if [ -L "$hf" ] && [ ! -e "$hf" ]; then
+		echo "Removing broken symlink $hf -> $(readlink "$hf")..."
+		rm -f "$hf"
+	elif [ -e "$hf" ] || [ -L "$hf" ]; then
 		echo "Backing up $hf to $hf~..."
 		rm -rf "$hf~"
 		if ! mv "$hf" "$hf~"; then
-			echo "Error: Failed to move $hf to $hf~. Skipping $f."
+			echo "Error: Failed to move $hf to $hf~. Skipping $f." >&2
 			continue
 		fi
 	fi
@@ -30,21 +65,30 @@ for f in .[a-z]* bin; do
 	echo "Linking $f..."
 	ln -s "$rf" "$hf"
 done
+shopt -u nullglob
 
 # Link the Ghostty config directory (config.ghostty + themes/)
-mkdir -p $HOME/.config
-if [ -d "$HOME/.config/ghostty" ] && ! [ -L "$HOME/.config/ghostty" ]; then
+if [ -L "$HOME/.config" ] && [ ! -e "$HOME/.config" ]; then
+	echo "Removing broken symlink $HOME/.config -> $(readlink "$HOME/.config")..."
+	rm -f "$HOME/.config"
+fi
+mkdir -p "$HOME/.config"
+if [ -d "$HOME/.config/ghostty" ] && [ ! -L "$HOME/.config/ghostty" ]; then
 	echo "Backing up $HOME/.config/ghostty to $HOME/.config/ghostty~..."
 	rm -rf "$HOME/.config/ghostty~"
 	mv "$HOME/.config/ghostty" "$HOME/.config/ghostty~"
 fi
 echo "Linking ghostty..."
-ln -sfn $root/ghostty $HOME/.config/ghostty
+ln -sfn "$root/ghostty" "$HOME/.config/ghostty"
 
 # Claude Code: merge claude/settings.json into ~/.claude/settings.json. Merged
 # rather than symlinked, because that file also holds machine-local
 # permissions and hooks, which this keeps. Keys from the repo win.
 echo "Merging Claude Code settings..."
+if [ -L "$HOME/.claude" ] && [ ! -e "$HOME/.claude" ]; then
+	echo "Removing broken symlink $HOME/.claude -> $(readlink "$HOME/.claude")..."
+	rm -f "$HOME/.claude"
+fi
 mkdir -p "$HOME/.claude"
 python3 - "$root/claude/settings.json" "$HOME/.claude/settings.json" <<'PY'
 import json, os, sys
@@ -77,29 +121,25 @@ PY
 
 if [ -d "$HOME/.oh-my-zsh" ]; then
 	echo "Updating oh my zsh..."
-	pushd $HOME/.oh-my-zsh
-	git pull
-	popd
+	git -C "$HOME/.oh-my-zsh" pull
 else
 	echo "Installing oh-my-zsh..."
-	git clone https://github.com/ohmyzsh/ohmyzsh.git $HOME/.oh-my-zsh
+	git clone https://github.com/ohmyzsh/ohmyzsh.git "$HOME/.oh-my-zsh"
 fi
 
 # Install/Update Powerlevel10k
 P10K_DIR="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}/themes/powerlevel10k"
 if [ -d "$P10K_DIR" ]; then
 	echo "Updating Powerlevel10k..."
-	pushd $P10K_DIR
-	git pull
-	popd
+	git -C "$P10K_DIR" pull
 else
 	echo "Installing Powerlevel10k..."
-	git clone --depth=1 https://github.com/romkatv/powerlevel10k.git $P10K_DIR
+	git clone --depth=1 https://github.com/romkatv/powerlevel10k.git "$P10K_DIR"
 fi
 
 # Install packages
 if [[ "$(uname)" == "Darwin" ]]; then
-	if ! [ -x "$(command -v brew)" ]; then
+	if ! command -v brew >/dev/null 2>&1; then
 		echo "Installing Homebrew..."
 		/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 	fi
@@ -123,18 +163,18 @@ elif [ -f /etc/debian_version ]; then
 	sudo apt install -y vim fzf bat fd-find ripgrep git-delta nodejs shfmt
 
 	# Create symlinks for bat and fd
-	if [ ! -f /usr/local/bin/fd ]; then
-		sudo ln -s /usr/bin/fdfind /usr/local/bin/fd
+	if [ -x /usr/bin/fdfind ] && [ ! -e /usr/local/bin/fd ]; then
+		sudo ln -sf /usr/bin/fdfind /usr/local/bin/fd
 	fi
-	if [ ! -f /usr/local/bin/bat ]; then
-		sudo ln -s /usr/bin/batcat /usr/local/bin/bat
+	if [ -x /usr/bin/batcat ] && [ ! -e /usr/local/bin/bat ]; then
+		sudo ln -sf /usr/bin/batcat /usr/local/bin/bat
 	fi
 else
 	echo "Please install the following packages manually: vim, fzf, bat, eza, fd, ripgrep"
-	if ! [ -x "$(command -v fzf)" ]; then
+	if ! command -v fzf >/dev/null 2>&1; then
 		echo "Installing fzf from git..."
-		git clone --depth 1 https://github.com/junegunn/fzf.git ~/.fzf
-		~/.fzf/install --all
+		git clone --depth 1 https://github.com/junegunn/fzf.git "$HOME/.fzf"
+		"$HOME/.fzf/install" --all
 	fi
 fi
 
@@ -144,13 +184,13 @@ ZSH_CUSTOM="${ZSH_CUSTOM:-$HOME/.oh-my-zsh/custom}"
 # zsh-autosuggestions
 if [ ! -d "$ZSH_CUSTOM/plugins/zsh-autosuggestions" ]; then
 	echo "Installing zsh-autosuggestions..."
-	git clone https://github.com/zsh-users/zsh-autosuggestions $ZSH_CUSTOM/plugins/zsh-autosuggestions
+	git clone https://github.com/zsh-users/zsh-autosuggestions "$ZSH_CUSTOM/plugins/zsh-autosuggestions"
 fi
 
 # zsh-syntax-highlighting
 if [ ! -d "$ZSH_CUSTOM/plugins/zsh-syntax-highlighting" ]; then
 	echo "Installing zsh-syntax-highlighting..."
-	git clone https://github.com/zsh-users/zsh-syntax-highlighting.git $ZSH_CUSTOM/plugins/zsh-syntax-highlighting
+	git clone https://github.com/zsh-users/zsh-syntax-highlighting.git "$ZSH_CUSTOM/plugins/zsh-syntax-highlighting"
 fi
 
 # Install/update vim plugins (vim-plug bootstraps itself from .vimrc)
