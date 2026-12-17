@@ -13,7 +13,7 @@ case $- in
 esac
 
 # PATH setup
-export PATH="~/bin:~/.cargo/bin:~/.local/bin:$PATH"
+export PATH="$HOME/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 
 # History settings
 HISTCONTROL=ignoreboth
@@ -43,16 +43,15 @@ alias ...='cd ../..'
 export EDITOR='vim'
 
 # Google Cloud SDK (if installed)
-if [ -f "~/google-cloud-sdk/path.bash.inc" ]; then
-    source "~/google-cloud-sdk/path.bash.inc"
+if [ -f "$HOME/google-cloud-sdk/path.bash.inc" ]; then
+    source "$HOME/google-cloud-sdk/path.bash.inc"
 fi
 
-if [ -f "~/google-cloud-sdk/completion.bash.inc" ]; then
-    source "~/google-cloud-sdk/completion.bash.inc"
+if [ -f "$HOME/google-cloud-sdk/completion.bash.inc" ]; then
+    source "$HOME/google-cloud-sdk/completion.bash.inc"
 fi
 
 # Rust environment
-if [ -f "~/.cargo/env" ]; then
-    source "~/.cargo/env"
+if [ -f "$HOME/.cargo/env" ]; then
+    source "$HOME/.cargo/env"
 fi
-. "$HOME/.cargo/env"

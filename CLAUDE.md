@@ -68,7 +68,7 @@ This script:
 
 ### Build Commands (Chromium/GN)
 - `gngen` - Generate GN build files in out/Default
-- `gngeng` - Generate with reclient enabled
+- `gngeng` - Generate with remoteexec and siso enabled
 - `gngend` - Generate debug build
 - `gngena` - Generate with ASAN enabled
 - `gngens` - Generate with ASAN and static analyzer
@@ -113,7 +113,7 @@ This script:
 
 ### Environment-Specific
 - Homebrew on Apple Silicon (`/opt/homebrew`)
-- depot_tools at `~/depot_tools`
+- depot_tools at `~/depot_tools` or `/usr/local/src/depot_tools`
 - `SDKROOT` comes from `xcrun` rather than a hardcoded Xcode.app path
 - Rust/Cargo integration
 

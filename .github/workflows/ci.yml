@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax and config validation
+        run: |
+          bash -n configure.sh .bashrc .bash_profile bin/find_exclusive_files.sh bin/git-file-size-diff
+          sh -n configure-python.sh bin/git-update-all
+          zsh -n .zshrc .zshenv
+          git config -f .gitconfig --list >/dev/null
+          git config -f .gitconfig-personal --list >/dev/null
+          python3 -m json.tool claude/settings.json >/dev/null
+
+      - name: ShellCheck
+        run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S error configure.sh configure-python.sh bin/git-update-all bin/find_exclusive_files.sh
+          fi
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s bin -p 'test_*.py' -v
+
+      - name: Smoke test configure.sh --links-only
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil, subprocess, tempfile
+
+          repo_root = os.path.realpath(os.getcwd())
+          script = os.path.join(repo_root, "configure.sh")
+          tmpdir = tempfile.mkdtemp(prefix="dotfiles_ci_")
+          try:
+              fake_home = os.path.join(tmpdir, "home")
+              other_repo = os.path.join(tmpdir, "other_repo")
+              os.makedirs(os.path.join(fake_home, ".keepdir"))
+              os.makedirs(os.path.join(fake_home, ".claude"))
+              os.makedirs(other_repo)
+              subprocess.run(["git", "init", "-q", other_repo], check=True)
+              with open(os.path.join(other_repo, ".other_secret"), "w") as f:
+                  f.write("do not link\n")
+
+              with open(os.path.join(fake_home, ".keepdir", "file"), "w") as f:
+                  f.write("keep me\n")
+              with open(os.path.join(fake_home, ".profile"), "w") as f:
+                  f.write("keep profile\n")
+              os.symlink("/.bashrc", os.path.join(fake_home, ".bashrc"))
+              with open(os.path.join(fake_home, ".bashrc~"), "w") as f:
+                  f.write("original real backup\n")
+              os.symlink("/.config", os.path.join(fake_home, ".config"))
+              with open(os.path.join(fake_home, ".claude", "settings.json"), "w") as f:
+                  json.dump({"localOnly": True}, f)
+              with open(os.path.join(fake_home, ".vimrc"), "w") as f:
+                  f.write("old vimrc\n")
+
+              env = os.environ.copy()
+              env["HOME"] = fake_home
+
+              # CLI flag checks
+              subprocess.run([script, "-h"], cwd=tmpdir, env=env, check=True)
+              bad = subprocess.run([script, "--bogus"], cwd=tmpdir, env=env)
+              assert bad.returncode == 2
+
+              # Run 1: from fake_home (outside any git repo)
+              subprocess.run([script, "--links-only"], cwd=fake_home, env=env, check=True)
+              # Run 2: from inside another git repo (idempotency + no cross-repo bleed)
+              subprocess.run([script, "--links-only"], cwd=other_repo, env=env, check=True)
+
+              expected_links = [
+                  ".bash_profile", ".bashrc", ".gitconfig", ".gitconfig-personal",
+                  ".gitignore", ".vim", ".vimrc", ".zshenv", ".zshrc", "bin",
+              ]
+              for name in expected_links:
+                  p = os.path.join(fake_home, name)
+                  assert os.path.islink(p), f"{name} is not a symlink"
+                  assert os.path.realpath(os.readlink(p)) == os.path.realpath(os.path.join(repo_root, name))
+                  assert os.path.exists(p), f"{name} is broken"
+
+              # Unrelated files and other repo dotfiles untouched
+              assert not os.path.islink(os.path.join(fake_home, ".keepdir"))
+              assert open(os.path.join(fake_home, ".keepdir", "file")).read() == "keep me\n"
+              assert not os.path.islink(os.path.join(fake_home, ".profile"))
+              assert not os.path.exists(os.path.join(fake_home, ".other_secret"))
+              assert not os.path.exists(os.path.join(fake_home, ".git"))
+              assert not os.path.exists(os.path.join(fake_home, ".github"))
+
+              # Real backup preserved; real existing file backed up
+              assert open(os.path.join(fake_home, ".bashrc~")).read() == "original real backup\n"
+              assert open(os.path.join(fake_home, ".vimrc~")).read() == "old vimrc\n"
+
+              # Ghostty linked and Claude settings merged without dropping local keys
+              ghostty = os.path.join(fake_home, ".config", "ghostty")
+              assert os.path.islink(ghostty)
+              assert os.path.realpath(os.readlink(ghostty)) == os.path.realpath(os.path.join(repo_root, "ghostty"))
+              with open(os.path.join(fake_home, ".claude", "settings.json")) as f:
+                  merged = json.load(f)
+              assert merged.get("localOnly") is True
+              assert merged.get("attribution", {}).get("sessionUrl") is False
+
+              # Verify zsh PATH has no "." entry
+              path_out = subprocess.check_output(
+                  ["zsh", "-c", 'source "$HOME/.zshenv"; path=($HOME/bin /opt/homebrew/Cellar/python@3.*/*/bin(N[-1])); print -rl -- $path'],
+                  env=env,
+                  text=True,
+              ).splitlines()
+              assert "." not in path_out and "" not in path_out, f"Bad PATH entries: {path_out}"
+          finally:
+              shutil.rmtree(tmpdir, ignore_errors=True)
+          PY

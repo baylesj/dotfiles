@@ -51,7 +51,7 @@ sourced from `.zshenv` and not tracked.
 - `git-file-size-diff`: file size changes between commits
 - `decorpify`: rewrite corp-internal Google URLs (Gerrit, etc.) to public
   ones; reads stdin or files. Tests: `python3 bin/test_decorpify.py`
-- `find_exclusive_files.sh`, `sort-and-dedup.py`: small utilities
+- `find_exclusive_files.sh`: find directories containing only one of two files
 
 ## Notes
 

@@ -1,4 +1,10 @@
 #!/usr/bin/env sh
+set -eu
+
+is_chromium=0
+if [ -f ".gclient" ] || [ -f "../.gclient" ]; then
+    is_chromium=1
+fi
 
 echo "Merging main into all local branches..."
 
@@ -6,18 +12,17 @@ echo "Updating main to latest..."
 git checkout main
 git pull
 
-# Only run gclient sync if .gclient exists (Chromium/depot_tools repos)
-if [ -f ".gclient" ]; then
+# Only run gclient sync in Chromium/depot_tools repos
+if [ "$is_chromium" -eq 1 ]; then
     echo "Running gclient sync..."
     gclient sync
 fi
 
-for branch in $(git branch --format '%(refname:short)' | grep -v "\-stale$"); do
+for branch in $(git branch --format '%(refname:short)' | grep -v -- '-stale$' || true); do
     if [ "$branch" != "main" ]; then
         echo "Updating branch $branch..."
         git checkout "$branch"
-        git merge --no-edit main
-        if [ $? -ne 0 ]; then
+        if ! git merge --no-edit main; then
             echo "Merge was not clean. Marking branch as stale."
             git merge --abort
             git branch -m "$branch" "$branch-stale"
@@ -25,7 +30,11 @@ for branch in $(git branch --format '%(refname:short)' | grep -v "\-stale$"); do
     fi
 done
 
-echo "Updated all branches. Checking out main and doing a clean build."
+echo "Updated all branches. Checking out main..."
 git checkout main
-gclient sync
-autoninja -C out/Default
+if [ "$is_chromium" -eq 1 ]; then
+    gclient sync
+    if [ -d "out/Default" ]; then
+        autoninja -C out/Default
+    fi
+fi

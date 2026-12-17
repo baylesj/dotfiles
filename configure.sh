@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+links_only=0
 case "${1:-}" in
 -h | --help)
 	cat <<'EOF'
-Usage: ./configure.sh
+Usage: ./configure.sh [--links-only]
 
 Symlink dotfiles and bin/ from this repository into $HOME, link ghostty/ to
 ~/.config/ghostty, merge claude/settings.json into ~/.claude/settings.json,
 and install or update oh-my-zsh, Powerlevel10k, zsh plugins, CLI packages,
 and vim plugins.
+
+Options:
+  --links-only  Only create symlinks and merge claude/settings.json.
 EOF
 	exit 0
 	;;
+--links-only)
+	links_only=1
+	;;
 "") ;;
 *)
-	echo "Usage: $0 [-h|--help]" >&2
+	echo "Usage: $0 [--links-only] [-h|--help]" >&2
 	exit 2
 	;;
 esac
@@ -119,6 +126,10 @@ with open(tmp, "w") as f:
 os.replace(tmp, dst)
 PY
 
+if [ "$links_only" -eq 1 ]; then
+	exit 0
+fi
+
 if [ -d "$HOME/.oh-my-zsh" ]; then
 	echo "Updating oh my zsh..."
 	git -C "$HOME/.oh-my-zsh" pull
@@ -160,7 +171,7 @@ if [[ "$(uname)" == "Darwin" ]]; then
 elif [ -f /etc/debian_version ]; then
 	echo "Installing packages with apt..."
 	sudo apt update
-	sudo apt install -y vim fzf bat fd-find ripgrep git-delta nodejs shfmt
+	sudo apt install -y vim fzf bat eza fd-find ripgrep git-delta nodejs shfmt
 
 	# Create symlinks for bat and fd
 	if [ -x /usr/bin/fdfind ] && [ ! -e /usr/local/bin/fd ]; then

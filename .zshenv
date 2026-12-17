@@ -28,7 +28,7 @@ if hostname | grep -q -- '\.c\.googlers\.com$'; then
   export SKIP_GCE_AUTH_FOR_GIT=1
 fi
 
-if [ -f /usr/local/src/ ]; then
+if [ -d /usr/local/src ]; then
   export REPO_DIR="/usr/local/src/"
 fi
 

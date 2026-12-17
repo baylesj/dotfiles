@@ -25,14 +25,13 @@ export ZSH_THEME="powerlevel10k/powerlevel10k"
 
 # OS-specific plugins
 if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-	plugins=(debian archlinux systemd)
+	plugins=(debian systemd)
 elif [[ "$OSTYPE" == "darwin"* ]]; then
 	plugins=(macos)
 fi
 
 # Common plugins (cross-platform)
 plugins+=(
-	autopep8
 	battery
 	colorize
 	encode64
@@ -40,9 +39,7 @@ plugins+=(
 	git
 	gnu-utils
 	jsontools
-	pep8
 	pip
-	pylint
 	python
 	sudo
 	urltools
@@ -95,16 +92,16 @@ path=(
   "$HOME/bin"
   "$HOME/.cargo/bin"
   "$HOME/.local/bin"
-	"$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin"
 
   # Development tools
   "$HOME/depot_tools"
+  "/usr/local/src/depot_tools"
   "/snap/bin"
   "/usr/local/opt"
   "/usr/local/opt/llvm/bin"
 
-  # Python (use latest available)
-  "$(ls -d /opt/homebrew/Cellar/python@3.*/*/bin(N) | head -n 1)"
+  # Python (use latest Homebrew version if installed)
+  /opt/homebrew/Cellar/python@3.*/*/bin(N[-1])
 
   # Xcode tools (macOS only)
   "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin"
@@ -141,14 +138,6 @@ fi
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Aliases - System Package Management
-# ──────────────────────────────────────────────────────────────────────────────
-alias sai="sudo aptitude install"
-alias sau="sudo aptitude update"
-alias sadu="sudo aptitude dist-upgrade"
-alias sas="aptitude search"
-
-# ──────────────────────────────────────────────────────────────────────────────
 # Aliases - Navigation
 # ──────────────────────────────────────────────────────────────────────────────
 alias ..="cd .."
@@ -166,9 +155,11 @@ alias osp="red && cd openscreenprotocol"
 # Aliases - File Operations
 # ──────────────────────────────────────────────────────────────────────────────
 # Modern ls using eza (modern fork of exa)
-DISABLE_LS_COLORS=true
-alias ls="eza"
-alias la="eza -la"
+if command -v eza &> /dev/null; then
+	DISABLE_LS_COLORS=true
+	alias ls="eza"
+	alias la="eza -la"
+fi
 
 # File utilities
 alias vi="vim"
@@ -200,23 +191,20 @@ alias src="omz reload"
 # ──────────────────────────────────────────────────────────────────────────────
 # Aliases - Google/Chromium Workflow
 # ──────────────────────────────────────────────────────────────────────────────
-# Gemini
-alias gemini="gemini --model gemini-3-pro-preview"
-
 # SSH utilities
-alias ssh-status="echo \"available agents:\n\" && ls /tmp/ssh-* && echo \"\nSSH_AUTH_SOCK:\" $SSH_AUTH_SOCK"
+alias ssh-status="echo \"available agents:\n\" && ls /tmp/ssh-* 2>/dev/null; echo \"\nSSH_AUTH_SOCK:\" $SSH_AUTH_SOCK"
 
 # GN/Build configuration
 alias cdrt="pushd \$(git rev-parse --show-toplevel)"
 alias gngen="cdrt && mkdir -p out/Default && gn gen out/Default"
-alias gngeng="cdrt && mkdir -p out/Default && gn gen --args=\"use_reclient=true\" out/Default"
+alias gngeng="cdrt && mkdir -p out/Default && gn gen --args=\"use_remoteexec=true use_siso=true\" out/Default"
 alias gngend="cdrt && mkdir -p out/Default && gn gen --args=\"is_debug=true\" out/Default"
 alias gngena="cdrt && mkdir -p out/Default && gn gen --args=\"is_asan=true is_debug=true\" out/Default"
 alias gngens="cdrt && mkdir -p out/Default && gn gen --args=\"is_asan=true is_static_analyzer=true is_debug=true\" out/Default"
 alias gngencc="gn gen --add-export-compile-commands=\"*\" out/Default"
 
 # Build & test
-alias ca="cdrt && python ./tools/traffic_annotation/scripts/check_annotations.py --build-path ./out/Default"
+alias ca="cdrt && python3 ./tools/traffic_annotation/scripts/check_annotations.py --build-path ./out/Default"
 alias acd="cdrt && autoninja -C out/Default"
 alias acf="cdrt && autoninja -C out/Fuzzer"
 alias fcd="cdrt && ninja -j 50 -C out/Default"
@@ -225,30 +213,8 @@ alias ut="cdrt && ./out/Default/*unittests"
 alias e2e="cdrt && ./out/Default/e2e*"
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Aliases - Desktop Environment (Linux)
-# ──────────────────────────────────────────────────────────────────────────────
-alias lock="xscreensaver-command -lock"
-alias cmpr="killall compton && compton -b &"
-alias set-wallpaper="feh --bg-scale"
-alias awm="pushd ~/.config/awesome && vim ./rc.lua"
-
-# ──────────────────────────────────────────────────────────────────────────────
 # Functions
 # ──────────────────────────────────────────────────────────────────────────────
-# Display exit code of last command in right prompt
-function check_last_exit_code() {
-	local LAST_EXIT_CODE=$?
-	if [[ $LAST_EXIT_CODE -ne 0 ]]; then
-		local EXIT_CODE_PROMPT=' '
-		EXIT_CODE_PROMPT+="%{$fg[red]%}-%{$reset_color%}"
-		EXIT_CODE_PROMPT+="%{$fg_bold[red]%}$LAST_EXIT_CODE%{$reset_color%}"
-		EXIT_CODE_PROMPT+="%{$fg[red]%}-%{$reset_color%}"
-		echo "$EXIT_CODE_PROMPT"
-	fi
-}
-
-RPROMPT='$(check_last_exit_code)'
-
 # Create and enter directory
 function mkcd() {
 	mkdir -p "$1" && cd "$1"
@@ -341,9 +307,6 @@ if command -v keychain &> /dev/null; then
 	fi
 fi
 
-# Travis CI
-[[ -f $HOME/.travis/travis.sh ]] && source $HOME/.travis/travis.sh
-
 # Rust/Cargo
 [[ -f $HOME/.cargo/env ]] && source $HOME/.cargo/env 2>/dev/null
 
@@ -378,7 +341,3 @@ export PATH="$HOME/.antigravity/antigravity/bin:$PATH"
 
 # Added by Jetski
 export PATH="$HOME/.jetski/jetski/bin:$PATH"
-
-export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion

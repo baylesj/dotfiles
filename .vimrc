@@ -196,7 +196,7 @@ map <leader>v :view %%
 " Md5 COMMAND
 " Show the MD5 of the current buffer
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
-command! -range Md5 :echo system('echo '.shellescape(join(getline(<line1>, <line2>), '\n')) . '| md5')
+command! -range Md5 :echo system('printf %s ' . shellescape(join(getline(<line1>, <line2>), "\n")) . ' | ' . (executable('md5sum') ? 'md5sum' : 'md5'))
 
 """"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 " InsertTime COMMAND
