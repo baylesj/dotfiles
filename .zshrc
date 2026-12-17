@@ -36,8 +36,8 @@ plugins+=(
 	battery
 	colorize
 	encode64
+	gh
 	git
-	github
 	gnu-utils
 	jsontools
 	pep8
