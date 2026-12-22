@@ -57,4 +57,16 @@ id_rsa*
 
 # Local host configs
 rw-all.json
+.Xauthority
+
+# Machine-local binaries, symlinks, and scratch repos in bin/
+bin/rift
+bin/jps
+bin/jw
+bin/test/
+
+# Agent plans and traces
+plans/
+.jetskicli/
+*.pftrace
 

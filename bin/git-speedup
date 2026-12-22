@@ -1,0 +1,51 @@
+#!/bin/bash
+# git-speedup: Optimizes a Git repository for performance.
+# Especially useful for massive repositories like Chromium.
+set -e
+
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || true
+if [ -z "$REPO_ROOT" ]; then
+    echo "Error: Not in a Git repository." >&2
+    exit 1
+fi
+
+cd "$REPO_ROOT"
+
+echo "Optimizing Git repository at: $REPO_ROOT"
+
+# 1. Stop fetching all tags (major bottleneck for Chromium's 30k+ tags).
+if git config --get-all remote.origin.fetch | grep -q '+refs/tags/'; then
+    echo "--> Removing automatic tag-fetching refspec..."
+    git config --unset-all remote.origin.fetch '^\+refs/tags/' || true
+fi
+
+# 2. Enable modern performance features.
+echo "--> Enabling feature.manyFiles (untracked cache, commit-graph)..."
+git config feature.manyFiles true
+
+# 3. Drop restrictive local pack overrides so the global settings apply.
+echo "--> Checking/restoring pack compression settings..."
+git config --local --unset pack.window 2>/dev/null || true
+git config --local --unset pack.packsizelimit 2>/dev/null || true
+
+# 4. Enable background maintenance.
+echo "--> Starting git maintenance..."
+git maintenance start
+
+echo "--------------------------------------------------------"
+echo "Repository optimized. Your configuration is now updated."
+echo "--------------------------------------------------------"
+
+# 5. Full repack (optional, can be very slow). Only offer it interactively.
+if [ -t 0 ]; then
+    read -p "Run a full repack now? This can take a LONG time for 100GB+ repos. [y/N] " -n 1 -r
+    echo
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        echo "--> Performing full repack and prune (this may take time)..."
+        git repack -a -d -f --depth=50 --window=50
+        git prune
+        echo "--> Repack complete."
+    fi
+fi
+
+echo "Done! git-speedup finished."
