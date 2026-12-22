@@ -56,7 +56,7 @@
 	tool = vscode
 
 [difftool "vscode"]
-	cmd = code --wait --diff $LOCAL $REMOTE
+	cmd = "f() { c=\"${VSCODE_GIT_ASKPASS_NODE%/*}/bin/remote-cli/code\"; [ -x \"$c\" ] || c=code; \"$c\" --wait --diff \"$1\" \"$2\"; }; f \"$LOCAL\" \"$REMOTE\""
 
 [difftool "zed"]
   cmd = zed --wait --diff $LOCAL $REMOTE
@@ -345,3 +345,9 @@
 	helper =
 	helper = luci
 	useHttpPath = yes
+
+# Machine-local settings (signing keys, push hooks, gh credentials, corp
+# URL rewrites). Untracked; git skips it if the file doesn't exist. Keep
+# this last so local values win.
+[include]
+	path = ~/.gitconfig.local
