@@ -10,16 +10,7 @@ if [[ -n "$SSH_CONNECTION" ]]; then
   export COLORTERM="${COLORTERM:-truecolor}"
 fi
 
-. $HOME/.bashrc
+. "$HOME/.bashrc"
 
-# Make sure the users bin directory will be searched in first place.
-if [ -d $HOME/bin ]
-then
-    export PATH=$HOME/bin:$PATH
-fi
-
-
-
+# uv / pipx installer env, if present. (.bashrc already sets ~/bin and cargo.)
 [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"
-
-[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"

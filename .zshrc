@@ -115,10 +115,14 @@ path=(
   /usr/bin
   /bin
   /sbin
+
+  # Whatever the system already set (e.g. /usr/sbin, /usr/games)
+  $path
 )
 
-# Export path and remove duplicates
+# Remove duplicates and drop directories that don't exist on this machine.
 typeset -U path
+path=($^path(N-/))
 export PATH
 
 # Execute path_helper to set up the PATH environment variable. This is crucial
@@ -312,6 +316,12 @@ fi
 
 # Google g4d completion
 [[ -f /etc/bash_completion.d/g4d ]] && source /etc/bash_completion.d/g4d 2>/dev/null
+
+# Rift workspace manager completion
+if (( $+commands[rift] )); then
+  autoload -U +X bashcompinit && bashcompinit
+  source <(rift autocomplete)
+fi
 
 # Google Cloud SDK
 if [[ -d "$HOME/google-cloud-sdk" ]]; then

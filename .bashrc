@@ -6,14 +6,14 @@
 # This file contains bash-specific configuration
 #
 
+# PATH setup (also applies to non-interactive subshells)
+export PATH="$HOME/bin:$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/src/depot_tools:$PATH"
+
 # If not running interactively, don't do anything
 case $- in
     *i*) ;;
       *) return;;
 esac
-
-# PATH setup
-export PATH="$HOME/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 
 # History settings
 HISTCONTROL=ignoreboth
@@ -54,4 +54,9 @@ fi
 # Rust environment
 if [ -f "$HOME/.cargo/env" ]; then
     source "$HOME/.cargo/env"
+fi
+
+# Rift workspace manager completion
+if command -v rift &> /dev/null; then
+    source <(rift autocomplete)
 fi

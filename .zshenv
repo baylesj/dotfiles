@@ -32,6 +32,10 @@ if [ -d /usr/local/src ]; then
   export REPO_DIR="/usr/local/src/"
 fi
 
+# Make personal tools and depot_tools visible to non-interactive zsh too
+# (scripts, agents). .zshrc rebuilds the full PATH for interactive shells.
+export PATH="$HOME/bin:$HOME/.local/bin:/usr/local/src/depot_tools:$PATH"
+
 # Machine-specific env vars and secrets (untracked). No output here: .zshenv
 # runs for every zsh, including scripts.
 [ -f ~/.zshenv.local ] && source ~/.zshenv.local
