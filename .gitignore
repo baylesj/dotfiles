@@ -54,3 +54,7 @@ id_rsa*
 # AI tools
 .claude
 .gemini
+
+# Local host configs
+rw-all.json
+

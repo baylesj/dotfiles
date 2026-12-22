@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+"""Refresh credentials on the local machine plus Linux and Windows dev hosts.
+
+Runs local glogin/gcert (e.g. on your laptop), then refreshes remote gLinux
+hosts (7-day LOAS2 on Cloudtops, 20-hour LOAS2 on desktops) and remote gWindows
+hosts (glogin.exe + gcert.exe over OpenSSH) using a single password prompt.
+
+Reads default hosts from ~/.config/rw-all.json (or --config / $RW_ALL_CONFIG).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import dataclasses
+import getpass
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from typing import Any, Sequence
+
+DEFAULT_CONFIG_PATH = os.path.join('~', '.config', 'rw-all.json')
+CLOUDTOP_RE = re.compile(r'^[\w-]+\.c\.googlers\.com$')
+CONTROL_SOCKET_DIR = '/tmp/rw'
+SSH_ERROR_EXIT_CODE = 255
+BAD_PASSWORD_EXIT_CODE = 5
+
+BIN_DIRS = {
+    'Darwin': '/usr/local/bin',
+    'Linux': '/usr/bin',
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class HostResult:
+  host: str
+  kind: str
+  ok: bool
+  status: str
+
+
+def _bin_path(name: str) -> str:
+  preferred = os.path.join(BIN_DIRS.get(platform.system(), '/usr/bin'), name)
+  if os.path.isfile(preferred) and os.access(preferred, os.X_OK):
+    return preferred
+  found = shutil.which(name)
+  return found or preferred
+
+
+def _ensure_control_dir() -> None:
+  old_umask = os.umask(0o077)
+  try:
+    os.makedirs(CONTROL_SOCKET_DIR, exist_ok=True)
+  finally:
+    os.umask(old_umask)
+
+
+def _has_proxy_command(ssh_bin: str, host: str) -> bool:
+  try:
+    proc = subprocess.run(
+        [ssh_bin, '-G', host],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+  except (OSError, subprocess.TimeoutExpired):
+    return False
+  for line in proc.stdout.splitlines():
+    if line.lower().startswith('proxycommand '):
+      val = line.split(None, 1)[1].strip().lower()
+      return val != 'none'
+  return False
+
+
+def _is_local_host(host: str) -> bool:
+  local_names = {
+      socket.gethostname().lower(),
+      socket.getfqdn().lower(),
+  }
+  short_local = socket.gethostname().split('.', 1)[0].lower()
+  target = host.lower()
+  return target in local_names or target.split('.', 1)[0] == short_local
+
+
+def _load_config(config_path: str) -> dict[str, Any]:
+  expanded = os.path.expanduser(config_path)
+  if not os.path.exists(expanded):
+    return {}
+  try:
+    with open(expanded, encoding='utf-8') as f:
+      data = json.load(f)
+  except (OSError, json.JSONDecodeError) as e:
+    sys.exit(f'Failed to read config {expanded}: {e}')
+  if not isinstance(data, dict):
+    sys.exit(f'Config {expanded} must contain a JSON object.')
+  return data
+
+
+def _build_ssh_cmd(
+    *,
+    ssh_bin: str,
+    gtunnel_bin: str,
+    host: str,
+    remote_cmd: str,
+    multiplexing: bool,
+    verbose: bool,
+) -> list[str]:
+  cmd = [
+      ssh_bin,
+      '-T',
+      '-A',
+      '-oConnectTimeout=60',
+      '-oRemoteCommand=none',
+      '-oPasswordAuthentication=no',
+      '-oKbdInteractiveAuthentication=no',
+      '-oPubkeyAuthentication=yes',
+  ]
+  if verbose:
+    cmd.append('-v')
+  if multiplexing:
+    _ensure_control_dir()
+    cmd.extend([
+        '-oControlMaster=auto',
+        f'-oControlPath={CONTROL_SOCKET_DIR}/%C',
+        '-oControlPersist=86400',
+    ])
+  if not _has_proxy_command(ssh_bin, host):
+    cmd.append(f'-oProxyCommand="{gtunnel_bin}" %h %p')
+  cmd.append(f'{getpass.getuser()}@{host}')
+  cmd.append(remote_cmd)
+  return cmd
+
+
+def _encode_powershell(script: str) -> str:
+  raw = script.encode('utf-16le')
+  return base64.b64encode(raw).decode('ascii')
+
+
+class PasswordStore:
+  """Holds the corp password in memory only for the duration of the run."""
+
+  def __init__(self) -> None:
+    self._password: bytes | None = None
+
+  def get(self, *, force_reprompt: bool = False) -> bytes:
+    if self._password is None or force_reprompt:
+      pw = getpass.getpass(f'Corp password for {getpass.getuser()}: ')
+      self._password = (pw + '\n').encode('utf-8')
+    return self._password
+
+  def clear(self) -> None:
+    self._password = None
+
+
+def _run_with_password(
+    cmd: list[str],
+    pw_store: PasswordStore,
+    *,
+    dry_run: bool,
+    verbose: bool,
+    max_attempts: int = 2,
+) -> int:
+  if verbose or dry_run:
+    print(f'  $ {shlex.join(cmd)}')
+  if dry_run:
+    return 0
+
+  for attempt in range(max_attempts):
+    pw = pw_store.get(force_reprompt=(attempt > 0))
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    proc.communicate(pw)
+    if proc.returncode == 0:
+      return 0
+    if proc.returncode == BAD_PASSWORD_EXIT_CODE and attempt + 1 < max_attempts:
+      print('  Password rejected; please re-enter.')
+      continue
+    return proc.returncode
+  return 1
+
+
+def _refresh_local(
+    args: argparse.Namespace,
+    pw_store: PasswordStore,
+) -> HostResult:
+  local_name = socket.gethostname()
+  glogin_bin = _bin_path('glogin')
+  gcert_bin = _bin_path('gcert')
+  gcertstatus_bin = _bin_path('gcertstatus')
+
+  print(f'\n==> [local] {local_name}')
+  if args.check_remaining:
+    status_cmd = [
+        gcertstatus_bin,
+        '-quiet',
+        f'--check_remaining={args.check_remaining_duration}',
+    ]
+    if args.verbose or args.dry_run:
+      print(f'  $ {shlex.join(status_cmd)}')
+    if not args.dry_run:
+      res = subprocess.run(status_cmd, check=False)
+      if res.returncode == 0:
+        print('  Local credentials still valid; skipping.')
+        return HostResult(local_name, 'local', True, 'skipped (valid)')
+
+  print('  Touch your security key when prompted.')
+  rc = _run_with_password(
+      [glogin_bin, '-glogin_no_tty'],
+      pw_store,
+      dry_run=args.dry_run,
+      verbose=args.verbose,
+  )
+  if rc != 0:
+    return HostResult(local_name, 'local', False, f'glogin failed (exit {rc})')
+
+  gcert_cmd = [gcert_bin, '-reuse_sso_cookie']
+  if args.prodssh:
+    gcert_cmd.append('--prodssh')
+  if args.verbose or args.dry_run:
+    print(f'  $ {shlex.join(gcert_cmd)}')
+  if not args.dry_run:
+    rc = subprocess.call(gcert_cmd)
+    if rc != 0:
+      return HostResult(local_name, 'local', False, f'gcert failed (exit {rc})')
+
+  return HostResult(local_name, 'local', True, 'refreshed')
+
+
+def _refresh_linux_host(
+    host: str,
+    args: argparse.Namespace,
+    pw_store: PasswordStore,
+    ssh_bin: str,
+    gtunnel_bin: str,
+) -> HostResult:
+  is_cloudtop = bool(CLOUDTOP_RE.match(host))
+  label = 'linux-cloudtop' if is_cloudtop else 'linux'
+  print(f'\n==> [{label}] {host}')
+
+  if args.check_remaining:
+    status_flags = (
+        f'--check_remaining={shlex.quote(args.check_remaining_duration)}'
+    )
+    if args.prodssh:
+      status_flags += ' --sshRealm=prodssh --ssh_cert_comment=prod/normal,id_ecdsa_google'
+    else:
+      status_flags += ' --nocheck_ssh'
+    check_cmd = _build_ssh_cmd(
+        ssh_bin=ssh_bin,
+        gtunnel_bin=gtunnel_bin,
+        host=host,
+        remote_cmd=f'/usr/bin/gcertstatus -quiet {status_flags}',
+        multiplexing=args.multiplexing,
+        verbose=args.verbose,
+    )
+    if args.verbose or args.dry_run:
+      print(f'  $ {shlex.join(check_cmd)}')
+    if not args.dry_run:
+      res = subprocess.run(check_cmd, stdin=subprocess.DEVNULL, check=False)
+      if res.returncode == 0:
+        print('  Remote credentials still valid; skipping.')
+        return HostResult(host, label, True, 'skipped (valid)')
+      if res.returncode == SSH_ERROR_EXIT_CODE:
+        return HostResult(host, label, False, 'ssh failed (exit 255)')
+
+  cmds = ['/usr/bin/glogin -glogin_no_tty']
+  if is_cloudtop and args.seven_day:
+    cmds.append(
+        '/usr/bin/gcert -reuse_sso_cookie --lifetime=168h --nocorpssh --noprodssh'
+    )
+    if args.prodssh:
+      cmds.append(
+          '/usr/bin/gcert -reuse_sso_cookie --noloas2 --nocorpssh --prodssh'
+      )
+  elif args.prodssh:
+    cmds.append('/usr/bin/gcert -reuse_sso_cookie --prodssh')
+  else:
+    cmds.append('/usr/bin/gcert -reuse_sso_cookie --corpssh=false')
+
+  inner = ' && '.join(cmds)
+  remote_cmd = f'/bin/sh -c {shlex.quote(inner)}'
+  ssh_cmd = _build_ssh_cmd(
+      ssh_bin=ssh_bin,
+      gtunnel_bin=gtunnel_bin,
+      host=host,
+      remote_cmd=remote_cmd,
+      multiplexing=args.multiplexing,
+      verbose=args.verbose,
+  )
+
+  print('  Touch your security key when prompted.')
+  rc = _run_with_password(
+      ssh_cmd,
+      pw_store,
+      dry_run=args.dry_run,
+      verbose=args.verbose,
+  )
+  if rc != 0:
+    return HostResult(host, label, False, f'failed (exit {rc})')
+  return HostResult(host, label, True, 'refreshed')
+
+
+def _refresh_windows_host(
+    host: str,
+    args: argparse.Namespace,
+    pw_store: PasswordStore,
+    ssh_bin: str,
+    gtunnel_bin: str,
+) -> HostResult:
+  label = 'windows'
+  print(f'\n==> [{label}] {host}')
+
+  if args.check_remaining:
+    # Clear USER/LOGNAME so Windows OpenSSH's DOMAIN\user value does not break
+    # credential path lookups.
+    check_ps = (
+        "$ProgressPreference='SilentlyContinue'; "
+        "Remove-Item Env:USER, Env:LOGNAME -ErrorAction SilentlyContinue; "
+        f"& 'C:\\gnubby\\bin\\gcertstatus.exe' -quiet --noloas2 "
+        f"--check_remaining={args.check_remaining_duration}; "
+        "exit $LASTEXITCODE"
+    )
+    check_cmd = _build_ssh_cmd(
+        ssh_bin=ssh_bin,
+        gtunnel_bin=gtunnel_bin,
+        host=host,
+        remote_cmd=(
+            'powershell -NoProfile -NonInteractive '
+            f'-EncodedCommand {_encode_powershell(check_ps)}'
+        ),
+        multiplexing=args.multiplexing,
+        verbose=args.verbose,
+    )
+    if args.verbose or args.dry_run:
+      print(f'  $ {shlex.join(check_cmd)}')
+    if not args.dry_run:
+      res = subprocess.run(check_cmd, stdin=subprocess.DEVNULL, check=False)
+      if res.returncode == 0:
+        print('  Remote Windows credentials still valid; skipping.')
+        return HostResult(host, label, True, 'skipped (valid)')
+      if res.returncode == SSH_ERROR_EXIT_CODE:
+        return HostResult(
+            host,
+            label,
+            False,
+            'ssh failed (exit 255; check cloudtop power / sshd)',
+        )
+
+  # ConstrainedLanguage-safe PowerShell: $input forwards piped stdin to
+  # glogin.exe without calling .NET static methods.
+  ps_lines = [
+      "$ProgressPreference = 'SilentlyContinue'",
+      "Remove-Item Env:USER, Env:LOGNAME -ErrorAction SilentlyContinue",
+      "$input | & 'C:\\gnubby\\bin\\glogin.exe' -glogin_no_tty",
+      "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+  ]
+  if not args.windows_glogin_only:
+    gcert_flags = '-reuse_sso_cookie --noloas2'
+    if args.prodssh:
+      gcert_flags += ' --prodssh'
+    ps_lines.append(f"& 'C:\\gnubby\\bin\\gcert.exe' {gcert_flags}")
+    ps_lines.append("exit $LASTEXITCODE")
+  else:
+    ps_lines.append("exit 0")
+
+  ps_script = '; '.join(ps_lines)
+  remote_cmd = (
+      'powershell -NoProfile -NonInteractive '
+      f'-EncodedCommand {_encode_powershell(ps_script)}'
+  )
+  ssh_cmd = _build_ssh_cmd(
+      ssh_bin=ssh_bin,
+      gtunnel_bin=gtunnel_bin,
+      host=host,
+      remote_cmd=remote_cmd,
+      multiplexing=args.multiplexing,
+      verbose=args.verbose,
+  )
+
+  print('  Touch your security key when prompted.')
+  rc = _run_with_password(
+      ssh_cmd,
+      pw_store,
+      dry_run=args.dry_run,
+      verbose=args.verbose,
+  )
+  if rc != 0:
+    hint = ''
+    if rc == SSH_ERROR_EXIT_CODE:
+      hint = '; check cloudtop power / sshd'
+    elif not args.windows_glogin_only:
+      hint = '; if gcert.exe failed over SSH, retry with --windows-glogin-only'
+    return HostResult(host, label, False, f'failed (exit {rc}{hint})')
+  return HostResult(host, label, True, 'refreshed')
+
+
+def _wake_cloudtops(hosts: Sequence[str], args: argparse.Namespace) -> None:
+  cloudtops = [h for h in hosts if CLOUDTOP_RE.match(h)]
+  if not cloudtops:
+    return
+  rw_bin = shutil.which('rw')
+  if not rw_bin:
+    print('Warning: --wake requested but `rw` is not in PATH; skipping wake.')
+    return
+  cmd = [rw_bin, '--only_ensure_cloudtop_on', *cloudtops]
+  print(f'\n==> Waking cloudtops: {", ".join(cloudtops)}')
+  if args.verbose or args.dry_run:
+    print(f'  $ {shlex.join(cmd)}')
+  if not args.dry_run:
+    subprocess.run(cmd, check=False)
+
+
+def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
+  parser = argparse.ArgumentParser(
+      description=(
+          'Refresh credentials on this machine, gLinux hosts, and gWindows '
+          'hosts with a single password prompt.'
+      ),
+  )
+  parser.add_argument(
+      '-c',
+      '--config',
+      default=os.environ.get('RW_ALL_CONFIG', DEFAULT_CONFIG_PATH),
+      help=f'Path to JSON config file (default: {DEFAULT_CONFIG_PATH}).',
+  )
+  parser.add_argument(
+      '--linux-host',
+      action='append',
+      dest='linux_hosts',
+      help='gLinux host to refresh (repeatable; overrides config).',
+  )
+  parser.add_argument(
+      '--windows-host',
+      action='append',
+      dest='windows_hosts',
+      help='gWindows host to refresh (repeatable; overrides config).',
+  )
+  parser.add_argument(
+      '--skip',
+      action='append',
+      default=[],
+      help='Host name or short prefix to skip (repeatable).',
+  )
+  parser.add_argument(
+      '--skip-local',
+      action='store_true',
+      help='Do not refresh credentials on the local machine.',
+  )
+  parser.add_argument(
+      '-r',
+      '--check-remaining',
+      action='store_true',
+      default=None,
+      help='Skip hosts whose credentials have at least 1h remaining.',
+  )
+  parser.add_argument(
+      '--check-remaining-duration',
+      default=None,
+      help='Duration for --check-remaining (default: 1h).',
+  )
+  parser.add_argument(
+      '-s',
+      '--prodssh',
+      action='store_true',
+      default=None,
+      help='Also request prod SSH certificates.',
+  )
+  parser.add_argument(
+      '--no-seven-day',
+      action='store_false',
+      dest='seven_day',
+      default=True,
+      help='Disable 7-day LOAS2 on Linux Cloudtops.',
+  )
+  parser.add_argument(
+      '--windows-glogin-only',
+      action='store_true',
+      default=None,
+      help='On Windows hosts, only run glogin.exe (skip gcert.exe).',
+  )
+  parser.add_argument(
+      '--wake',
+      action='store_true',
+      default=None,
+      help='Wake stopped Cloudtops via `rw --only_ensure_cloudtop_on` first.',
+  )
+  parser.add_argument(
+      '--no-multiplexing',
+      action='store_false',
+      dest='multiplexing',
+      default=True,
+      help='Disable SSH ControlMaster multiplexing.',
+  )
+  parser.add_argument(
+      '--retries',
+      type=int,
+      default=1,
+      help='Retry passes for failed hosts (default: 1).',
+  )
+  parser.add_argument(
+      '-n',
+      '--dry-run',
+      action='store_true',
+      help='Print commands without executing them.',
+  )
+  parser.add_argument(
+      '-v',
+      '--verbose',
+      action='store_true',
+      help='Print underlying commands and enable ssh -v.',
+  )
+  return parser.parse_args(argv)
+
+
+def _should_skip(host: str, skips: Sequence[str]) -> bool:
+  host_l = host.lower()
+  short_l = host_l.split('.', 1)[0]
+  return any(s.lower() in (host_l, short_l) for s in skips)
+
+
+def main(argv: Sequence[str]) -> int:
+  args = _parse_args(argv)
+  cfg = _load_config(args.config)
+
+  if args.check_remaining is None:
+    args.check_remaining = bool(cfg.get('check_remaining', False))
+  if args.check_remaining_duration is None:
+    args.check_remaining_duration = str(
+        cfg.get('check_remaining_duration', '1h')
+    )
+  if args.prodssh is None:
+    args.prodssh = bool(cfg.get('prodssh', False))
+  if args.windows_glogin_only is None:
+    args.windows_glogin_only = bool(cfg.get('windows_glogin_only', False))
+  if args.wake is None:
+    args.wake = bool(cfg.get('wake', False))
+
+  linux_hosts = list(args.linux_hosts or cfg.get('linux_hosts', []))
+  windows_hosts = list(args.windows_hosts or cfg.get('windows_hosts', []))
+
+  if not linux_hosts and not windows_hosts and args.skip_local:
+    expanded = os.path.expanduser(args.config)
+    print(
+        f'No hosts configured. Create {expanded} with:\n'
+        '{\n'
+        '  "linux_hosts": ["host1.example.com"],\n'
+        '  "windows_hosts": ["win1.example.com"]\n'
+        '}\n'
+        'Or pass --linux-host / --windows-host.'
+    )
+    return 1
+
+  if not linux_hosts and not windows_hosts:
+    expanded = os.path.expanduser(args.config)
+    print(
+        f'Note: no remote hosts found in {expanded} (will refresh local only).'
+    )
+
+  linux_hosts = [
+      h for h in linux_hosts
+      if not _is_local_host(h) and not _should_skip(h, args.skip)
+  ]
+  windows_hosts = [
+      h for h in windows_hosts
+      if not _is_local_host(h) and not _should_skip(h, args.skip)
+  ]
+
+  ssh_bin = _bin_path('ssh')
+  gtunnel_bin = _bin_path('corp-ssh-helper')
+
+  pw_store = PasswordStore()
+  results: dict[str, HostResult] = {}
+
+  try:
+    if not args.skip_local:
+      local_res = _refresh_local(args, pw_store)
+      results[local_res.host] = local_res
+      if not local_res.ok:
+        print(f'\nLocal auth failed ({local_res.status}); aborting remote hosts.')
+        return 1
+
+    if args.wake:
+      _wake_cloudtops(linux_hosts + windows_hosts, args)
+
+    pending: list[tuple[str, str]] = (
+        [(h, 'linux') for h in linux_hosts]
+        + [(h, 'windows') for h in windows_hosts]
+    )
+
+    total_passes = 1 + max(0, args.retries)
+    for attempt in range(1, total_passes + 1):
+      if attempt > 1:
+        names = ', '.join(h for h, _ in pending)
+        print(f'\n==> Retrying failed host(s) ({names}), attempt {attempt}/{total_passes}')
+        if not args.dry_run:
+          time.sleep(3)
+
+      next_pending: list[tuple[str, str]] = []
+      for host, kind in pending:
+        if kind == 'linux':
+          res = _refresh_linux_host(host, args, pw_store, ssh_bin, gtunnel_bin)
+        else:
+          res = _refresh_windows_host(host, args, pw_store, ssh_bin, gtunnel_bin)
+        results[host] = res
+        if not res.ok:
+          next_pending.append((host, kind))
+      pending = next_pending
+      if not pending:
+        break
+  finally:
+    pw_store.clear()
+
+  print('\n==> Summary')
+  any_failed = False
+  for res in results.values():
+    mark = 'OK  ' if res.ok else 'FAIL'
+    print(f'  [{mark}] {res.host} ({res.kind}): {res.status}')
+    if not res.ok:
+      any_failed = True
+  return 1 if any_failed else 0
+
+
+if __name__ == '__main__':
+  sys.exit(main(sys.argv[1:]))
